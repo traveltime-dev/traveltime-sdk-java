@@ -19,6 +19,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import lombok.*;
 import okhttp3.*;
@@ -44,6 +45,66 @@ public class TravelTimeSDK {
 
     @Builder.Default
     private URI baseProtoUri = URI.create("https://proto.api.traveltimeapp.com/api/v3/");
+
+    /** Product token ({@code name} or {@code name/version}) sent ahead of the SDK's own User-Agent, or null. */
+    private String appInfo;
+
+    private static final Pattern HTTP_TOKEN = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
+
+    public static class TravelTimeSDKBuilder {
+        /**
+         * Identifies your application to the TravelTime API, for when it has no version to report.
+         * Every request's User-Agent becomes {@code name TravelTime-Java-SDK/<sdk version>}.
+         *
+         * @param name your application's name, e.g. {@code RoutePlanner}
+         * @throws IllegalArgumentException if name is null or not an HTTP token: letters, digits and
+         *     {@code !#$%&'*+-.^_`|~}, with no spaces
+         */
+        public TravelTimeSDKBuilder appInfo(String name) {
+            this.appInfo = requireToken(name, "name");
+            return this;
+        }
+
+        /**
+         * Identifies your application to the TravelTime API, so requests from different applications
+         * using this SDK can be told apart. Every request's User-Agent becomes
+         * {@code name/version TravelTime-Java-SDK/<sdk version>}.
+         *
+         * @param name your application's name, e.g. {@code RoutePlanner}
+         * @param version your application's version, e.g. {@code 2.3.1}
+         * @throws IllegalArgumentException if name or version is null or not an HTTP token: letters,
+         *     digits and {@code !#$%&'*+-.^_`|~}, with no spaces
+         */
+        public TravelTimeSDKBuilder appInfo(String name, String version) {
+            this.appInfo = requireToken(name, "name") + "/" + requireToken(version, "version");
+            return this;
+        }
+    }
+
+    private static String requireToken(String value, String what) {
+        if (value == null || !HTTP_TOKEN.matcher(value).matches()) {
+            throw new IllegalArgumentException(
+                    "App " + what + " must be an HTTP token (letters, digits and !#$%&'*+-.^_`|~), got: " + value);
+        }
+        return value;
+    }
+
+    private Either<TravelTimeError, Request> buildRequest(TravelTimeRequest<?> request) {
+        return request.createRequest(HttpUrl.get(baseUri), credentials).map(this::withAppInfo);
+    }
+
+    private Either<TravelTimeError, Request> buildProtoRequest(ProtoRequest<?> request) {
+        return request.createRequest(HttpUrl.get(baseProtoUri), credentials).map(this::withAppInfo);
+    }
+
+    private Request withAppInfo(Request request) {
+        if (appInfo == null) {
+            return request;
+        }
+        String sdkUserAgent = request.header("User-Agent");
+        String userAgent = sdkUserAgent == null ? appInfo : appInfo + " " + sdkUserAgent;
+        return request.newBuilder().header("User-Agent", userAgent).build();
+    }
 
     private <T> Option<ValidationError> validate(TravelTimeRequest<T> request) {
         Set<ConstraintViolation<TravelTimeRequest<T>>> violations = validator.validate(request);
@@ -131,8 +192,7 @@ public class TravelTimeSDK {
 
     public <T> CompletableFuture<Either<TravelTimeError, T>> sendProtoAsync(ProtoRequest<T> request) {
         return CompletableFuture.supplyAsync(
-                        () -> request.createRequest(HttpUrl.get(baseProtoUri), credentials),
-                        client.dispatcher().executorService())
+                        () -> buildProtoRequest(request), client.dispatcher().executorService())
                 .thenCompose(req -> {
                     final CompletableFuture<Either<TravelTimeError, T>> future = new CompletableFuture<>();
 
@@ -144,7 +204,7 @@ public class TravelTimeSDK {
     }
 
     public <T> Either<TravelTimeError, T> sendProto(ProtoRequest<T> request) {
-        return request.createRequest(HttpUrl.get(baseProtoUri), credentials)
+        return buildProtoRequest(request)
                 .flatMap(this::executeRequest)
                 .flatMap(response -> deserializeProtoResponse(request, response));
     }
@@ -209,7 +269,7 @@ public class TravelTimeSDK {
         if (validationError.isDefined()) {
             return Either.left(validationError.get());
         } else {
-            return request.createRequest(HttpUrl.get(baseUri), credentials)
+            return buildRequest(request)
                     .flatMap(this::executeRequest)
                     .flatMap(response -> getParsedResponse(request, response));
         }
@@ -220,9 +280,7 @@ public class TravelTimeSDK {
         if (validationError.isDefined()) {
             return Either.left(validationError.get());
         } else {
-            return request.createRequest(HttpUrl.get(baseUri), credentials)
-                    .flatMap(this::executeRequest)
-                    .flatMap(this::getUnparsedResponse);
+            return buildRequest(request).flatMap(this::executeRequest).flatMap(this::getUnparsedResponse);
         }
     }
 
@@ -263,15 +321,14 @@ public class TravelTimeSDK {
             if (validationError.isDefined()) {
                 return CompletableFuture.completedFuture(Either.left(validationError.get()));
             }
-            return CompletableFuture.supplyAsync(() -> request.createRequest(HttpUrl.get(baseUri), credentials))
-                    .thenCompose(req -> {
-                        CompletableFuture<Either<TravelTimeError, T>> future = new CompletableFuture<>();
+            return CompletableFuture.supplyAsync(() -> buildRequest(request)).thenCompose(req -> {
+                CompletableFuture<Either<TravelTimeError, T>> future = new CompletableFuture<>();
 
-                        req.peekLeft(error -> future.complete(Either.left(error)))
-                                .peek(createdRequest -> completeFuture(future, request, createdRequest));
+                req.peekLeft(error -> future.complete(Either.left(error)))
+                        .peek(createdRequest -> completeFuture(future, request, createdRequest));
 
-                        return future;
-                    });
+                return future;
+            });
         });
     }
 

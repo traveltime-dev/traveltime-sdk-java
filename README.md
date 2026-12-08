@@ -816,6 +816,21 @@ TravelTimeSDK sdk = TravelTimeSDK
   .build();
 ```
 
+### Identifying your application (optional)
+You can add a product name, and its version if it has one, when initializing the SDK. The SDK sends them ahead of its
+own `User-Agent`, as in `RoutePlanner/2.3.1 TravelTime-Java-SDK/2.8.0`. This isn't required and doesn't change
+how the SDK works, but it can help the diagnostic process if you ever contact our support team.
+
+```java
+TravelTimeSDK sdk = TravelTimeSDK
+  .builder()
+  .credentials(credentials)
+  .appInfo("RoutePlanner", "2.3.1") // or .appInfo("RoutePlanner") without a version
+  .build();
+```
+
+Name and version can't contain spaces; letters, digits and `` !#$%&'*+-.^_`|~ `` are allowed.
+
 ## Development
 
 We use Maven as a build automation tool in this project.
